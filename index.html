@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lovable / v0 Prompt Token Estimator</title>
+
+  <!--
+    Lovable / v0 Prompt Token Estimator
+    单文件静态网页 (index.html)，无后端、无框架。
+    功能：
+      - 大文本输入框，实时统计字符数、单词数、段落数、token 估算
+      - 中文/非中文分开估算并合并（中文 1 ~ 1.5 token/字，英文约 1 token ≈ 4 字符）
+      - 快捷按钮：清空、复制统计、插入示例
+      - 响应式卡片式 UI，兼容深/浅色主题（默认浅色）
+    代码已添加清晰注释，方便学习与修改。
+  -->
+
+  <style>
+    /* ========== 主题变量 ========== */
+    :root{
+      --bg: #f6f8fa;
+      --card: #ffffff;
+      --text: #0f1723;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-2: #7c3aed;
+      --success: #059669;
+      --danger: #dc2626;
+      --glass: rgba(255,255,255,0.6);
+
+      --radius: 12px;
+      --shadow: 0 6px 20px rgba(18, 22, 30, 0.06);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", "Courier New", monospace;
+      font-synthesis: none;
+    }
+
+    /* 深色兼容：基于系统偏好自动切换 */
+    @media (prefers-color-scheme: dark) {
+      :root{
+        --bg: #0b1220;
+        --card: #0f1723;
+        --text: #e6eef8;
+        --muted: #97a0b8;
+        --accent: #60a5fa;
+        --accent-2: #9f7aea;
+        --success: #34d399;
+        --danger: #fb7185;
+        --glass: rgba(255,255,255,0.03);
+        --shadow: 0 6px 20px rgba(2,6,23,0.6);
+      }
+    }
+
+    /* ========== 全局样式 ========== */
+    * { box-sizing: border-box; }
+    html,body { height:100%; margin:0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background: linear-gradient(180deg,var(--bg), #ffffff00); color:var(--text); -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale; }
+    .container { max-width:1100px; margin:32px auto; padding:20px; }
+
+    header { margin-bottom:18px; display:flex; align-items:flex-start; gap:16px; }
+    .logo {
+      width:56px; height:56px; border-radius:10px; background:linear-gradient(135deg,var(--accent),var(--accent-2)); display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; box-shadow: var(--shadow);
+      flex:0 0 56px;
+    }
+    header h1 { margin:0; font-size:1.25rem; letter-spacing:-0.02em; }
+    header p { margin:6px 0 0 0; color:var(--muted); font-size:0.95rem; }
+
+    /* 卡片布局 */
+    .grid {
+      display:grid;
+      grid-template-columns: 1fr 360px;
+      gap:20px;
+      align-items:start;
+    }
+    @media (max-width: 880px){
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: linear-gradient(180deg, var(--card), var(--glass));
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding:18px;
+    }
+
+    /* 主编辑区 */
+    textarea#prompt {
+      width:100%;
+      min-height:260px;
+      max-height:60vh;
+      resize: vertical;
+      padding:14px;
+      border-radius:10px;
+      border:1px solid rgba(15,23,35,0.06);
+      font-size:0.98rem;
+      line-height:1.5;
+      background:transparent;
+      color:var(--text);
+      outline:none;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    }
+    .controls { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+
+    .btn {
+      background:transparent;
+      border:1px solid rgba(15,23,35,0.06);
+      padding:8px 12px;
+      border-radius:8px;
+      cursor:pointer;
+      color:var(--text);
+      font-weight:600;
+      transition: all .14s ease;
+      display:inline-flex;
+      gap:8px;
+      align-items:center;
+    }
+    .btn:hover { transform: translateY(-2px); box-shadow: 0 6px 14px rgba(16,24,40,0.06); }
+    .btn.primary {
+      background: linear-gradient(90deg,var(--accent),var(--accent-2));
+      color: white; border: none;
+    }
+    .btn.ghost { background: transparent; }
+
+    /* 统计面板 */
+    .stats { display:flex; flex-direction:column; gap:12px; margin-top:12px; }
+    .stat-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px; border-radius:10px; background: linear-gradient(180deg, rgba(0,0,0,0.01), rgba(0,0,0,0.00)); }
+    .stat-title { color:var(--muted); font-size:0.9rem; }
+    .stat-value { font-weight:700; font-family: var(--mono); font-size:1.05rem; color:var(--text); }
+
+    /* 提示标签 */
+    .badge {
+      display:inline-flex; align-items:center; gap:8px; padding:6px 10px; border-radius:999px; font-weight:700; color:white; font-size:0.85rem;
+    }
+    .badge.short { background: #10b981; }      /* 绿 */
+    .badge.medium { background: #f59e0b; }     /* 橙 */
+    .badge.long { background: #ef4444; }       /* 红 */
+    .badge.very-long { background: #7f1d1d; }  /* 深红 */
+
+    /* token 区间样式 */
+    .token-range { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+    .token-number { font-weight:900; font-size:1.35rem; font-family: var(--mono); }
+
+    /* 示例插入区 */
+    .sample-row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+    select#sample { flex:1; padding:8px 10px; border-radius:8px; border:1px solid rgba(15,23,35,0.06); background:transparent; color:var(--text); }
+
+    /* footer */
+    footer { margin-top:18px; color:var(--muted); font-size:0.88rem; }
+
+    /* 统计卡右侧（侧边栏） */
+    .right-col { display:flex; flex-direction:column; gap:12px; }
+    .small { font-size:0.85rem; color:var(--muted); }
+
+    /* 复制成功提示（小气泡） */
+    .toast {
+      position:fixed;
+      right:20px;
+      bottom:20px;
+      background: rgba(0,0,0,0.78);
+      color:white;
+      padding:10px 14px;
+      border-radius:8px;
+      font-size:0.95rem;
+      opacity:0; transform:translateY(10px); pointer-events:none;
+      transition:all .18s ease;
+    }
+    .toast.show { opacity:1; transform:translateY(0); pointer-events:auto; }
+
+    /* 小细节 */
+    .muted { color:var(--muted); }
+    .label { font-weight:700; font-size:0.95rem; }
+    .hint { font-size:0.88rem; color:var(--muted); margin-top:6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="logo" aria-hidden="true">Lv</div>
+      <div>
+        <h1>Lovable / v0 Prompt Token Estimator</h1>
+        <p>用于粗略估算提示词长度与 token 消耗（仅供参考，不代表官方精确计费）。实时统计字符、单词、段落与 token 估算区间。</p>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- 主编辑卡片 -->
+      <section class="card" aria-labelledby="editor-title">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+          <div>
+            <div id="editor-title" class="label">Prompt 输入</div>
+            <div class="hint">在下方粘贴或输入你的 prompt，界面会实时计算估算值。</div>
+          </div>
+          <div style="text-align:right">
+            <div class="small muted">默认估算规则：英文 1 token ≈ 4 字符，中文 1 字 ≈ 1–1.5 token</div>
+          </div>
+        </div>
+
+        <textarea id="prompt" placeholder="在此粘贴或输入提示词（Prompt）..."></textarea>
+
+        <div class="controls" role="group" aria-label="编辑按钮">
+          <button id="clearBtn" class="btn" title="清空文本">清空文本</button>
+
+          <button id="copyStatsBtn" class="btn" title="复制统计结果">复制统计结果</button>
+
+          <div style="display:flex; gap:8px; align-items:center; width:100%; max-width:520px;">
+            <select id="sample" aria-label="选择示例 Prompt">
+              <option value="product_en">Write a friendly product description for a reusable water bottle in ~100 words.</option>
+              <option value="product_cn">给我写一段产品文案，用于推广可重复使用的水杯，约100字，风格亲切、生活化。</option>
+              <option value="summarize_mixed">Summarize the following text: 这是一个测试，用于展示中英混合情形。</option>
+              <option value="creative_cn">写一段短篇故事开头，大约 150 字，带一点奇幻色彩。</option>
+              <option value="qa_en">Draft a friendly Q&A explaining how to care for houseplants, with 5 bullet points.</option>
+            </select>
+            <button id="insertSampleBtn" class="btn">插入示例</button>
+          </div>
+        </div>
+
+        <div class="stats" aria-live="polite" style="margin-top:14px;">
+          <div class="stat-row">
+            <div>
+              <div class="stat-title">字符数</div>
+              <div class="stat-value" id="charCount">0</div>
+            </div>
+            <div>
+              <div class="stat-title">单词数 (近似)</div>
+              <div class="stat-value" id="wordCount">0</div>
+            </div>
+            <div>
+              <div class="stat-title">段落数</div>
+              <div class="stat-value" id="paraCount">0</div>
+            </div>
+          </div>
+
+          <div class="stat-row" style="display:flex; flex-direction:column; gap:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div>
+                <div class="stat-title">Token 估算</div>
+                <div class="hint">混合文本会分别估算中文与非中文再合并。</div>
+              </div>
+              <div id="promptTag" aria-hidden="true"><span class="badge short">短 prompt</span></div>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap;">
+              <div class="token-range">
+                <div class="token-number" id="tokenEstimate">0</div>
+                <div class="muted" id="tokenNote">tokens</div>
+              </div>
+
+              <div style="text-align:right;">
+                <div class="small muted" id="breakdown">（中文：0 字 → 0–0 tokens；非中文字符：0 → ≈0 tokens）</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer style="margin-top:14px;">
+          <div class="small muted">提示：本工具用于快速预估。若需更精确结果，请在真实环境下向模型或官方计费接口查询。</div>
+        </footer>
+      </section>
+
+      <!-- 侧边栏：额外说明与免责声明 -->
+      <aside class="right-col">
+        <div class="card">
+          <div class="label">提示分类说明</div>
+          <div class="hint" style="margin-top:8px;">
+            本工具按估算 token 数提供四类提示词长度：
+            <ul style="margin:8px 0 0 18px;">
+              <li><strong>短 prompt</strong>：通常 &lt; 50 tokens</li>
+              <li><strong>中等 prompt</strong>：≈ 50–200 tokens</li>
+              <li><strong>长 prompt</strong>：≈ 200–1000 tokens</li>
+              <li><strong>超长 prompt</strong>：&gt;= 1000 tokens</li>
+            </ul>
+            （阈值为近似经验值，仅供参考）
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="label">如何计算（简要）</div>
+          <ol style="margin:8px 0 0 18px;">
+            <li>统计中文字符（汉字）数量 → 每字 1 到 1.5 token。</li>
+            <li>统计非中文可见字符数量 → 以每 4 字符 ≈ 1 token 估算。</li>
+            <li>合并两部分得到总体 token 区间（下限/上限）。</li>
+          </ol>
+        </div>
+
+        <div class="card">
+          <div class="label">免责声明</div>
+          <div class="small muted" style="margin-top:8px;">
+            • 这是估算工具，不是官方 token 计费工具。<br>
+            • 实际 token 消耗可能因模型、系统提示、分词器（tokenizer）以及特殊字符而变化。
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <footer style="margin-top:18px;">
+      <div class="card" style="padding:12px;">
+        <div class="label">免责声明（详细）</div>
+        <div class="hint" style="margin-top:8px;">
+          本工具仅提供粗略估算；官方计费以模型实际 tokenizer 输出为准。系统提示词、隐藏上下文与分词策略会影响最终 token 消耗。本页面不收集任何数据，可离线使用并部署到 GitHub Pages。
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 复制反馈气泡 -->
+  <div id="toast" class="toast" role="status" aria-live="polite">已复制到剪贴板</div>
+
+  <script>
+    /****************************************************************
+     * Prompt Token Estimator - JavaScript 部分
+     *
+     * 说明（中文注释）：
+     * - 实时监听 textarea 的输入事件，计算字符数、单词数、段落数与 token 估算区间
+     * - 中文（汉字）使用 1 ~ 1.5 token/字 的区间估算
+     * - 非中文字符（主要针对英文等按字符估算）使用 1 token ≈ 4 字符 (对非空白字符计数)
+     * - 混合文本分别计算并合并结果
+     *
+     * 注意事项：
+     * - 这里的单词统计为“近似值”（主要对英文/拉丁字符准确），中文没有明确单词边界，故用字符计数来处理
+     ****************************************************************/
+
+    // DOM 元素
+    const promptEl = document.getElementById('prompt');
+    const charCountEl = document.getElementById('charCount');
+    const wordCountEl = document.getElementById('wordCount');
+    const paraCountEl = document.getElementById('paraCount');
+    const tokenEstimateEl = document.getElementById('tokenEstimate');
+    const tokenNoteEl = document.getElementById('tokenNote');
+    const breakdownEl = document.getElementById('breakdown');
+    const promptTagEl = document.getElementById('promptTag');
+
+    const clearBtn = document.getElementById('clearBtn');
+    const copyStatsBtn = document.getElementById('copyStatsBtn');
+    const insertSampleBtn = document.getElementById('insertSampleBtn');
+    const sampleSelect = document.getElementById('sample');
+    const toast = document.getElementById('toast');
+
+    // 插入示例文本（对应 select 的 value）
+    const samples = {
+      product_en: "Write a friendly product description for a reusable water bottle that emphasizes sustainability, durability, and daily convenience. Aim for about 100 words and a warm, approachable tone.",
+      product_cn: "给我写一段产品文案，用于推广可重复使用的水杯，约100字；风格亲切、生活化，突出环保、耐用与便携的卖点。",
+      summarize_mixed: "Summarize the following text: 这是一个测试，用于展示中英混合情形。请分别用英文和中文简短说明。",
+      creative_cn: "写一段短篇故事开头，大约150字，带一点奇幻色彩：一个普通人意外发现家门口的石板路会在午夜发光。",
+      qa_en: "Draft a friendly Q&A explaining how to care for common houseplants, include 5 concise bullet points with practical tips."
+    };
+
+    // 显示 toast 提示（复制成功/失败）
+    function showToast(message = "已复制到剪贴板", timeout = 1800){
+      toast.textContent = message;
+      toast.classList.add('show');
+      setTimeout(() => toast.classList.remove('show'), timeout);
+    }
+
+    // ====== 文本分析核心函数 ======
+
+    /**
+     * 统计并返回文本信息：
+     * - totalChars: 总字符数（含空格）
+     * - nonWhitespaceChars: 非空白字符数
+     * - chineseCharCount: 汉字数量
+     * - nonChineseChars: 非中文字符数（非空白）
+     * - wordApprox: 单词计数（近似：英文/拉丁类按词，中文以字符计数）
+     * - paragraphCount: 非空行数
+     */
+    function analyzeText(text){
+      const totalChars = text.length;
+
+      // 非空白字符（排除空格、换行、制表）
+      const nonWhitespaceChars = (text.match(/\S/g) || []).length;
+
+      // 匹配汉字：尽量覆盖常用汉字范围与扩展（兼容大多数环境）
+      const chineseMatches = text.match(/[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]/g) || [];
+      const chineseCharCount = chineseMatches.length;
+
+      // 非中文非空白字符数（用于英文/其它按字符估算）
+      // 这里用非空白字符总数减去中文字符数量（因为中文已单独处理）
+      const nonChineseChars = Math.max(0, nonWhitespaceChars - chineseCharCount);
+
+      // 单词数（近似）：
+      //  - 对英文/拉丁字符使用 \b[A-Za-z0-9_'-]+\b 进行匹配（常见单词）
+      //  - 对中文用每个汉字计为 1 个“词”（因为中文没有空格）
+      // 注意：对其他语言（如日文、韩文、俄语）结果可能不是严格准确。
+      let latinWords = (text.match(/[A-Za-z0-9\u00C0-\u024F]+/g) || []).length;
+      // 若浏览器支持 Unicode 属性（\p{Script=Han}），可以改进，但此处使用兼容范围
+      const chineseWordsApprox = chineseCharCount;
+      const wordApprox = latinWords + chineseWordsApprox;
+
+      // 段落数：按换行切分，统计非空行
+      const paragraphs = text.split(/\r\n|\r|\n/).filter(line => line.trim().length > 0).length;
+
+      return {
+        totalChars,
+        nonWhitespaceChars,
+        chineseCharCount,
+        nonChineseChars,
+        wordApprox,
+        paragraphCount: paragraphs
+      };
+    }
+
+    /**
+     * 根据分析结果估算 token 数量（返回下限/上限）。
+     * 规则：
+     *  - 中文：每字 1 ~ 1.5 token
+     *  - 非中文（非空白字符计数）：按 4 字符 ≈ 1 token（向上取整）
+     */
+    function estimateTokensFromAnalysis(analysis){
+      const { chineseCharCount, nonChineseChars } = analysis;
+
+      // 非中文 tokens（下限/上限使用同一估算：按 4 字符/1 token）
+      const nonChineseTokens = Math.ceil(nonChineseChars / 4);
+
+      // 中文 tokens 区间
+      const chineseLower = chineseCharCount * 1;
+      const chineseUpper = Math.ceil(chineseCharCount * 1.5);
+
+      const lower = nonChineseTokens + chineseLower;
+      const upper = nonChineseTokens + chineseUpper;
+
+      return { lower, upper, nonChineseTokens, chineseLower, chineseUpper };
+    }
+
+    /**
+     * 根据 token 数决定分类标签（短/中等/长/超长）
+     * 使用估算下限与上限的平均值来判断类别（更稳健）
+     */
+    function categorizeByTokens(lower, upper){
+      const avg = (lower + upper) / 2;
+      // 这些阈值是经验值，可根据需求调整
+      if (avg < 50) return 'short';
+      if (avg < 200) return 'medium';
+      if (avg < 1000) return 'long';
+      return 'very-long';
+    }
+
+    // ====== 更新 UI ======
+    function updateUI(text){
+      const analysis = analyzeText(text);
+      const estimate = estimateTokensFromAnalysis(analysis);
+
+      // 字符、单词、段落
+      charCountEl.textContent = analysis.totalChars.toLocaleString();
+      wordCountEl.textContent = analysis.wordApprox.toLocaleString();
+      paraCountEl.textContent = analysis.paragraphCount.toLocaleString();
+
+      // token 显示：单一值或区间
+      if (estimate.lower === estimate.upper) {
+        tokenEstimateEl.textContent = estimate.lower.toLocaleString();
+        tokenNoteEl.textContent = "tokens";
+      } else {
+        tokenEstimateEl.textContent = `${estimate.lower.toLocaleString()} - ${estimate.upper.toLocaleString()}`;
+        tokenNoteEl.textContent = "tokens (估算区间)";
+      }
+
+      // 详细分解（中文与非中文）
+      breakdownEl.textContent =
+        `（中文：${analysis.chineseCharCount} 字 → ${estimate.chineseLower}–${estimate.chineseUpper} tokens；非中文（非空白字符）：${analysis.nonChineseChars} 字 → ≈${estimate.nonChineseTokens} tokens）`;
+
+      // 分类标签
+      const cat = categorizeByTokens(estimate.lower, estimate.upper);
+      renderTag(cat);
+    }
+
+    // 渲染提示标签（短/中等/长/超长）
+    function renderTag(cat){
+      // 清空现有
+      promptTagEl.innerHTML = '';
+      const span = document.createElement('span');
+      span.className = 'badge';
+      if (cat === 'short') { span.classList.add('short'); span.textContent = '短 prompt'; }
+      else if (cat === 'medium') { span.classList.add('medium'); span.textContent = '中等 prompt'; }
+      else if (cat === 'long') { span.classList.add('long'); span.textContent = '长 prompt'; }
+      else { span.classList.add('very-long'); span.textContent = '超长 prompt'; }
+      promptTagEl.appendChild(span);
+    }
+
+    // ====== 事件绑定 ======
+    // 实时监听输入
+    promptEl.addEventListener('input', (e) => {
+      updateUI(e.target.value);
+    });
+
+    // 清空文本按钮
+    clearBtn.addEventListener('click', () => {
+      promptEl.value = '';
+      updateUI('');
+      promptEl.focus();
+    });
+
+    // 插入示例按钮
+    insertSampleBtn.addEventListener('click', () => {
+      const key = sampleSelect.value;
+      const sampleText = samples[key] || '';
+      // 如果当前已有内容，询问是否替换（这里为方便直接替换）
+      promptEl.value = sampleText;
+      // 触发更新
+      updateUI(sampleText);
+      // 将光标放到末尾
+      promptEl.selectionStart = promptEl.selectionEnd = promptEl.value.length;
+      promptEl.focus();
+    });
+
+    // 复制统计按钮：将统计摘要复制到剪贴板
+    copyStatsBtn.addEventListener('click', async () => {
+      // 构造摘要文本
+      const text = promptEl.value;
+      const analysis = analyzeText(text);
+      const estimate = estimateTokensFromAnalysis(analysis);
+      const lower = estimate.lower, upper = estimate.upper;
+      const tokenText = (lower === upper) ? `${lower} tokens` : `${lower} - ${upper} tokens (估算区间)`;
+
+      const summaryLines = [
+        "Lovable / v0 Prompt Token Estimator - 统计结果",
+        `字符数: ${analysis.totalChars}`,
+        `单词数 (近似): ${analysis.wordApprox}`,
+        `段落数: ${analysis.paragraphCount}`,
+        `Token 估算: ${tokenText}`,
+        `详细: 中文 ${analysis.chineseCharCount} 字 → ${estimate.chineseLower}–${estimate.chineseUpper} tokens；非中文字符 ${analysis.nonChineseChars} → ≈${estimate.nonChineseTokens} tokens`,
+        "",
+        "（此为粗略估算，实际计费以模型 tokenizer 为准）"
+      ];
+      const summary = summaryLines.join("\n");
+
+      try {
+        await navigator.clipboard.writeText(summary);
+        showToast("统计结果已复制到剪贴板");
+      } catch (err) {
+        // 兼容回退：尝试使用旧方法
+        const ta = document.createElement('textarea');
+        ta.value = summary;
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showToast("统计结果已复制到剪贴板");
+        } catch (err2) {
+          showToast("复制失败：请手动复制");
+        }
+        ta.remove();
+      }
+    });
+
+    // 页面加载时初始化
+    (function init(){
+      updateUI('');
+      // 可根据需要在此加载本地示例或用户偏好
+    })();
+
+    // 额外：支持键盘快捷键（Ctrl/Cmd + K 清空）
+    window.addEventListener('keydown', (e) => {
+      // Ctrl/Cmd + Shift + C 复制统计（类似常见快捷键）
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        copyStatsBtn.click();
+      }
+      // Ctrl/Cmd + K 清空
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        clearBtn.click();
+      }
+    });
+
+    // 可选：当页面可见性变化时自动保存到 localStorage（方便临时保存）
+    // 这部分是可选的（不依赖后端），注释掉也没问题
+    const STORAGE_KEY = 'lovable-prompt-estimator-draft-v1';
+    // 自动恢复
+    try {
+      const draft = localStorage.getItem(STORAGE_KEY);
+      if (draft) {
+        promptEl.value = draft;
+        updateUI(draft);
+      }
+    } catch(e){ /* ignore storage error */ }
+
+    // 自动保存（节流）
+    let saveTimer = null;
+    promptEl.addEventListener('input', () => {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        try { localStorage.setItem(STORAGE_KEY, promptEl.value); } catch(e){}
+      }, 800);
+    });
+  </script>
+</body>
+</html>
